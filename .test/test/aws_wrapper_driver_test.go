@@ -396,6 +396,7 @@ func TestMethodInvokedOnOldConnection(t *testing.T) {
 		return currentConn
 	}).AnyTimes()
 	mockPluginService.EXPECT().UpdateState(gomock.Any(), gomock.Any()).AnyTimes()
+	mockPluginService.EXPECT().GetLastSqlAnalysis().Return(nil).AnyTimes()
 	mockPluginService.EXPECT().SetCurrentTx(gomock.Any()).AnyTimes()
 	mockPluginManager.EXPECT().GetTelemetryFactory().Return(mockTelemetryFactory).AnyTimes()
 	mockTelemetryFactory.EXPECT().OpenTelemetryContext(gomock.Any(), gomock.Any(), gomock.Any()).

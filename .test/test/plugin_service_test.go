@@ -17,6 +17,7 @@
 package test
 
 import (
+	"context"
 	"database/sql/driver"
 	"strings"
 	"testing"
@@ -446,4 +447,81 @@ func TestSetStatusUpdateExistingStatus(t *testing.T) {
 
 	_, found = driver_infrastructure.BlueGreenStatusStorageType.Get(storage, cacheKey)
 	assert.False(t, found, "Should remove status")
+}
+
+func TestUpdateStateStoresLastSqlAnalysis(t *testing.T) {
+	target, _, _, _, err := beforePluginServiceTests()
+	assert.NoError(t, err)
+	target.SetDialect(&driver_infrastructure.PgDatabaseDialect{})
+	assert.Nil(t, target.GetLastSqlAnalysis())
+
+	target.UpdateState("begin; select 1")
+	analysis := target.GetLastSqlAnalysis()
+	assert.NotNil(t, analysis)
+	assert.Equal(t, "begin; select 1", analysis.Query)
+	assert.True(t, analysis.OpensTransaction)
+	assert.False(t, analysis.ClosesTransaction)
+
+	// A query passed through the method arguments replaces the previous analysis.
+	target.UpdateState("", "commit")
+	analysis = target.GetLastSqlAnalysis()
+	assert.Equal(t, "commit", analysis.Query)
+	assert.False(t, analysis.OpensTransaction)
+	assert.True(t, analysis.ClosesTransaction)
+}
+
+type execRecordingConn struct {
+	MockConn
+	executedQueries []string
+}
+
+func (c *execRecordingConn) ExecContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Result, error) {
+	c.executedQueries = append(c.executedQueries, query)
+	return nil, nil
+}
+
+func TestConnectionSwitchRestoresSessionStateSetAroundDataStatements(t *testing.T) {
+	setSchema := "/* trace */ set search_path to first_schema"
+	dataStatement := "/* trace */ select 'set search_path to second_schema'"
+	testCases := []struct {
+		name           string
+		queries        []string
+		expectedSchema string
+	}{
+		{"data statement after set", []string{setSchema, dataStatement}, "first_schema"},
+		{"set after data statement", []string{dataStatement, setSchema}, "first_schema"},
+		{"set in the same string as a data statement", []string{setSchema, "select 1; set search_path to third_schema"}, "third_schema"},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			target, _, hostBuilder, _, err := beforePluginServiceTests()
+			assert.NoError(t, err)
+			target.SetDialect(&driver_infrastructure.PgDatabaseDialect{})
+			oldHost, _ := hostBuilder.SetHost("old-host").Build()
+			newHost, _ := hostBuilder.SetHost("new-host").Build()
+			assert.NoError(t, target.SetCurrentConnection(&execRecordingConn{}, oldHost, nil))
+
+			for _, query := range testCase.queries {
+				target.UpdateState(query)
+			}
+			connAfterSwitch := &execRecordingConn{}
+			assert.NoError(t, target.SetCurrentConnection(connAfterSwitch, newHost, nil))
+
+			expectedQuery, err := (&driver_infrastructure.PgDatabaseDialect{}).GetSetSchemaQuery(testCase.expectedSchema)
+			assert.NoError(t, err)
+			assert.Equal(t, []string{expectedQuery}, connAfterSwitch.executedQueries)
+		})
+	}
+}
+
+func TestUpdateStateWithDataStatementReplacesTransactionAnalysis(t *testing.T) {
+	target, _, _, _, err := beforePluginServiceTests()
+	assert.NoError(t, err)
+	target.SetDialect(&driver_infrastructure.PgDatabaseDialect{})
+
+	target.UpdateState("begin")
+	assert.True(t, target.GetLastSqlAnalysis().OpensTransaction)
+
+	target.UpdateState("select 1")
+	assert.Equal(t, &utils.SqlStatementAnalysis{Query: "select 1"}, target.GetLastSqlAnalysis())
 }

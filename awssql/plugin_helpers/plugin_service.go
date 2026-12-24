@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aws/aws-advanced-go-wrapper/awssql/v2/driver_infrastructure"
@@ -52,6 +53,7 @@ type PluginServiceImpl struct {
 	isInTransaction     bool
 	currentTx           driver.Tx
 	sessionStateService driver_infrastructure.SessionStateService
+	lastSqlAnalysis     atomic.Pointer[utils.SqlStatementAnalysis]
 }
 
 func NewPluginServiceImpl(
@@ -580,12 +582,17 @@ func (p *PluginServiceImpl) IsLoginError(err error) bool {
 
 func (p *PluginServiceImpl) UpdateState(sql string, methodArgs ...any) {
 	query := utils.GetQueryFromSqlOrMethodArgs(sql, methodArgs...)
+	if utils.IsSingleDataStatement(query) {
+		p.lastSqlAnalysis.Store(&utils.SqlStatementAnalysis{Query: query})
+		return
+	}
 
 	var autoCommit, updateAutoCommitOk, readOnly, updateReadOnlyOk, updateSchemaOk, updateCatalogOk, updateTransactionIsolationOk bool
 	var schema, catalog string
 	var transactionIsolation driver_infrastructure.TransactionIsolationLevel
 
 	statements := utils.GetSeparateSqlStatements(query)
+	p.lastSqlAnalysis.Store(utils.AnalyzeStatements(query, statements))
 	for i := len(statements) - 1; i >= 0 && !updateAutoCommitOk && !updateReadOnlyOk && !updateSchemaOk && !updateCatalogOk && !updateTransactionIsolationOk; i-- {
 		autoCommit, updateAutoCommitOk = p.dialect.DoesStatementSetAutoCommit(statements[i])
 		readOnly, updateReadOnlyOk = p.dialect.DoesStatementSetReadOnly(statements[i])
@@ -610,6 +617,10 @@ func (p *PluginServiceImpl) UpdateState(sql string, methodArgs ...any) {
 		p.sessionStateService.SetupPristineTransactionIsolation()
 		p.sessionStateService.SetTransactionIsolation(transactionIsolation)
 	}, updateTransactionIsolationOk)
+}
+
+func (p *PluginServiceImpl) GetLastSqlAnalysis() *utils.SqlStatementAnalysis {
+	return p.lastSqlAnalysis.Load()
 }
 
 func (p *PluginServiceImpl) ReleaseResources() {
