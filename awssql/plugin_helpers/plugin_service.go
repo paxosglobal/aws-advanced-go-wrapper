@@ -582,6 +582,10 @@ func (p *PluginServiceImpl) IsLoginError(err error) bool {
 
 func (p *PluginServiceImpl) UpdateState(sql string, methodArgs ...any) {
 	query := utils.GetQueryFromSqlOrMethodArgs(sql, methodArgs...)
+	if utils.IsSingleDataStatement(query) {
+		p.lastSqlAnalysis.Store(&utils.SqlStatementAnalysis{Query: query})
+		return
+	}
 
 	var autoCommit, updateAutoCommitOk, readOnly, updateReadOnlyOk, updateSchemaOk, updateCatalogOk, updateTransactionIsolationOk bool
 	var schema, catalog string

@@ -28,6 +28,8 @@ var (
 	whitespaceRegexp = regexp.MustCompile(`\s+`)
 )
 
+var dataStatementKeywords = []string{"select", "insert", "update", "delete", "with"}
+
 func DoesOpenTransaction(methodName string, methodArgs ...any) bool {
 	opensTransaction, _ := GetTransactionBoundary(methodName, nil, methodArgs...)
 	return opensTransaction
@@ -72,6 +74,34 @@ func GetTransactionBoundary(
 		analyzed = AnalyzeStatements(query, GetSeparateSqlStatements(query))
 	}
 	return opensTransaction || analyzed.OpensTransaction, closesTransaction || analyzed.ClosesTransaction
+}
+
+// IsSingleDataStatement reports whether query is one SELECT, INSERT, UPDATE, DELETE or WITH statement.
+// Such a query cannot open or close a transaction or change session settings, so its text needs no further
+// analysis. A query containing ";" anywhere, even in a literal, is reported as false.
+func IsSingleDataStatement(query string) bool {
+	statement := trimLeadingSqlComments(query)
+	for _, keyword := range dataStatementKeywords {
+		if len(statement) > len(keyword) &&
+			strings.EqualFold(statement[:len(keyword)], keyword) &&
+			strings.IndexByte(" \t\r\n", statement[len(keyword)]) >= 0 {
+			return !strings.Contains(query, ";")
+		}
+	}
+	return false
+}
+
+// Tracing libraries commonly prepend a comment to every query.
+func trimLeadingSqlComments(query string) string {
+	query = strings.TrimSpace(query)
+	for strings.HasPrefix(query, "/*") {
+		_, afterComment, isClosed := strings.Cut(query[2:], "*/")
+		if !isClosed {
+			return query
+		}
+		query = strings.TrimSpace(afterComment)
+	}
+	return query
 }
 
 func GetSeparateSqlStatements(query string) []string {
